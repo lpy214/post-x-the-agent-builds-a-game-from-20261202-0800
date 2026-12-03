@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STARFALL — catch the falling stars</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #070a1a; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1920" height="1080"></canvas>
+<script>
+"use strict";
+// STARFALL — a tiny arcade game built from one prompt:
+// "Build me a game — catch the falling stars, dodge the meteors."
+// Move the basket with Left / Right arrows (or the mouse) and catch
+// the gold stars. Meteors cost a life. Three lives. Speed ramps up.
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = 1920, H = 1080;
+
+const state = {
+  score: 0,
+  lives: 3,
+  combo: 0,
+  bestCombo: 0,
+  time: 0,
+  over: false,
+  started: true,
+};
+
+const basket = { x: W / 2, y: H - 110, w: 260, h: 46, speed: 16 };
+const keys = { left: false, right: false };
+let mouseX = null;
+
+const stars = [];    // falling gold stars worth points
+const meteors = [];  // falling red meteors that cost a life
+const particles = [];
+const popups = [];   // floating "+10" score popups
+const skyStars = [];
+
+// A calm starfield behind the action.
+for (let i = 0; i < 160; i++) {
+  skyStars.push({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    r: Math.random() * 2.2 + 0.6,
+    tw: Math.random() * Math.PI * 2,
+  });
+}
+
+function spawnStar() {
+  stars.push({
+    x: 80 + Math.random() * (W - 160),
+    y: -40,
+    vy: 5 + Math.random() * 3 + state.time * 0.03,
+    r: 26 + Math.random() * 10,
+    rot: Math.random() * Math.PI,
+    vr: (Math.random() - 0.5) * 0.05,
+  });
+}
+
+function spawnMeteor() {
+  meteors.push({
+    x: 80 + Math.random() * (W - 160),
+    y: -50,
+    vy: 7 + Math.random() * 4 + state.time * 0.04,
+    r: 30 + Math.random() * 12,
+    rot: Math.random() * Math.PI,
+    vr: (Math.random() - 0.5) * 0.08,
+  });
+}
+
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 2 + Math.random() * 7;
+    particles.push({
+      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 2,
+      life: 1, color, r: 3 + Math.random() * 5,
+    });
+  }
+}
+
+function drawStarShape(x, y, r, rot, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 === 0 ? r : r * 0.45;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    ctx[i === 0 ? "moveTo" : "lineTo"](Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawMeteor(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y);
+  ctx.rotate(m.rot);
+  const g = ctx.createRadialGradient(-8, -8, 4, 0, 0, m.r);
+  g.addColorStop(0, "#ffb199");
+  g.addColorStop(0.5, "#ff5a3c");
+  g.addColorStop(1, "#8f1d0d");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, m.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ffd23b";
+  ctx.beginPath();
+  ctx.arc(-m.r * 0.3, -m.r * 0.3, m.r * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#0b1030");
+  g.addColorStop(0.6, "#1b1145");
+  g.addColorStop(1, "#3a1c5e");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+  // Moon.
+  ctx.fillStyle = "#f5f0c8";
+  ctx.beginPath();
+  ctx.arc(1700, 130, 62, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#e3dca6";
+  ctx.beginPath();
+  ctx.arc(1680, 115, 14, 0, Math.PI * 2);
+  ctx.arc(1720, 150, 10, 0, Math.PI * 2);
+  ctx.fill();
+  // Twinkling sky stars.
+  for (const s of skyStars) {
+    const a = 0.35 + 0.65 * Math.abs(Math.sin(s.tw + state.time * 0.03));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // Distant hills.
+  ctx.fillStyle = "#120b2e";
+  ctx.beginPath();
+  ctx.moveTo(0, H);
+  ctx.lineTo(0, 940);
+  ctx.quadraticCurveTo(480, 860, 960, 930);
+  ctx.quadraticCurveTo(1440, 1000, W, 900);
+  ctx.lineTo(W, H);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawBasket() {
+  const x = basket.x - basket.w / 2;
+  const y = basket.y;
+  const g = ctx.createLinearGradient(x, y, x, y + basket.h);
+  g.addColorStop(0, "#7ef0c1");
+  g.addColorStop(1, "#1fae7a");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + basket.w, y);
+  ctx.lineTo(x + basket.w - 22, y + basket.h);
+  ctx.lineTo(x + 22, y + basket.h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#0b3d2c";
+  ctx.fillRect(x + 14, y + 8, basket.w - 28, 6);
+}
+
+function drawHUD() {
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fillRect(0, 0, W, 92);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 52px sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillText("SCORE " + state.score, 48, 64);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd93b";
+  ctx.fillText("STARFALL", W / 2, 64);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#ff8a8a";
+  ctx.fillText("♥".repeat(state.lives) + "♡".repeat(Math.max(0, 3 - state.lives)), W - 48, 64);
+  if (state.combo >= 3) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#7ef0c1";
+    ctx.font = "bold 44px sans-serif";
+    ctx.fillText("COMBO x" + state.combo, W / 2, 150);
+  }
+}
+
+function drawGameOver() {
+  ctx.fillStyle = "rgba(5,5,20,0.72)";
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd93b";
+  ctx.font = "bold 120px sans-serif";
+  ctx.fillText("GAME OVER", W / 2, H / 2 - 40);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "bold 64px sans-serif";
+  ctx.fillText("Score " + state.score + "   Best combo x" + state.bestCombo, W / 2, H / 2 + 60);
+  ctx.fillStyle = "#9aa0b5";
+  ctx.font = "44px sans-serif";
+  ctx.fillText("Built from one prompt on make.fun", W / 2, H / 2 + 140);
+}
+
+function update(dt) {
+  if (state.over) return;
+  state.time += dt;
+
+  // Basket movement: keys, then mouse.
+  if (keys.left) basket.x -= basket.speed;
+  if (keys.right) basket.x += basket.speed;
+  if (mouseX !== null) {
+    const diff = mouseX - basket.x;
+    basket.x += Math.max(-basket.speed, Math.min(basket.speed, diff * 0.25));
+  }
+  basket.x = Math.max(basket.w / 2 + 8, Math.min(W - basket.w / 2 - 8, basket.x));
+
+  // Spawn pacing ramps up over time.
+  if (Math.random() < 0.055 + state.time * 0.0004) spawnStar();
+  if (state.time > 2 && Math.random() < 0.022 + state.time * 0.0002) spawnMeteor();
+
+  const catchY = basket.y + 6;
+  for (let i = stars.length - 1; i >= 0; i--) {
+    const s = stars[i];
+    s.y += s.vy;
+    s.rot += s.vr;
+    if (s.y > catchY - 10 && s.y < catchY + 40 &&
+        Math.abs(s.x - basket.x) < basket.w / 2 + s.r * 0.4) {
+      state.combo += 1;
+      state.bestCombo = Math.max(state.bestCombo, state.combo);
+      const gained = 10 * Math.min(state.combo, 5);
+      state.score += gained;
+      popups.push({ x: s.x, y: s.y, text: "+" + gained, life: 1 });
+      burst(s.x, s.y, "#ffd93b", 16);
+      stars.splice(i, 1);
+    } else if (s.y > H + 60) {
+      state.combo = 0;
+      stars.splice(i, 1);
+    }
+  }
+  for (let i = meteors.length - 1; i >= 0; i--) {
+    const m = meteors[i];
+    m.y += m.vy;
+    m.rot += m.vr;
+    if (m.y > catchY - 10 && m.y < catchY + 40 &&
+        Math.abs(m.x - basket.x) < basket.w / 2 + m.r * 0.4) {
+      state.lives -= 1;
+      state.combo = 0;
+      burst(m.x, m.y, "#ff5a3c", 24);
+      meteors.splice(i, 1);
+      if (state.lives <= 0) state.over = true;
+    } else if (m.y > H + 80) {
+      meteors.splice(i, 1);
+    }
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.25;
+    p.life -= 0.03;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    p.y -= 2.2;
+    p.life -= 0.025;
+    if (p.life <= 0) popups.splice(i, 1);
+  }
+}
+
+function render() {
+  drawBackground();
+  for (const s of stars) drawStarShape(s.x, s.y, s.r, s.rot, "#ffd93b");
+  for (const m of meteors) drawMeteor(m);
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (const p of popups) {
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 40px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+  drawBasket();
+  drawHUD();
+  if (state.over) drawGameOver();
+}
+
+let last = performance.now();
+let frozen = false;
+function loop(now) {
+  if (frozen) return;
+  const dt = Math.min(3, (now - last) / 16.7);
+  last = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") keys.left = true;
+  if (e.key === "ArrowRight") keys.right = true;
+});
+window.addEventListener("keyup", (e) => {
+  if (e.key === "ArrowLeft") keys.left = false;
+  if (e.key === "ArrowRight") keys.right = false;
+});
+window.addEventListener("mousemove", (e) => { mouseX = e.clientX; });
+
+// Read-only state for the demo autopilot that plays the game on camera.
+window.__starfall = {
+  state,
+  basket,
+  stars,
+  meteors,
+  keys,
+  setMove(dir) {
+    keys.left = dir < 0;
+    keys.right = dir > 0;
+    mouseX = null;
+  },
+  // Freeze the live loop and advance exactly one 60 fps tick, so a
+  // screen recorder can capture evenly spaced frames of real play.
+  freeze() { frozen = true; },
+  step() { update(1); render(); },
+};
+</script>
+</body>
+</html>
